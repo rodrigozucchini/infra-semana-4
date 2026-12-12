@@ -188,43 +188,149 @@ objetivo: dependencias
 
 ---
 
-## Práctica 1: script que audita el uso de disco y envía alertas
+# Práctica 1: Auditoría de uso de disco y alertas con Bash
 
-`scripts/auditar_disco.sh`
+## Objetivo
+
+Desarrollar un script en Bash que permita monitorear automáticamente el espacio utilizado en los sistemas de archivos de un servidor Linux.
+
+Quedarse sin espacio en disco puede provocar errores en aplicaciones, fallos en bases de datos o interrupciones de servicios. Por eso, es importante detectar cuándo una partición está llegando a su capacidad máxima.
+
+El script establece un porcentaje límite y genera alertas cuando algún sistema de archivos supera ese valor.
+
+## 1. Script: `scripts/auditar_disco.sh`
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
-UMBRAL="${1:-80}"                         # porcentaje máximo permitido
-DESTINO="${ALERTA_MAIL:-}"                # mail opcional, por variable de entorno
+UMBRAL="${1:-80}"
+DESTINO="${ALERTA_MAIL:-}"
 LOG="${LOG:-$HOME/auditoria-disco.log}"
 
-log() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
+log() {
+    echo "$(date '+%F %T') $*" | tee -a "$LOG"
+}
 
 alertas=()
 
-# df lista uso y punto de montaje; tail quita el encabezado
 while read -r uso punto; do
-  uso="${uso%\%}"                         # "85%" -> "85"
-  if (( uso >= UMBRAL )); then
-    alertas+=("$punto al ${uso}%")
-  fi
+    uso="${uso%\%}"
+
+    if (( uso >= UMBRAL )); then
+        alertas+=("$punto al ${uso}%")
+    fi
 done < <(df --output=pcent,target -x tmpfs -x devtmpfs -x squashfs | tail -n +2)
 
 if (( ${#alertas[@]} > 0 )); then
-  mensaje="Discos sobre ${UMBRAL}%: ${alertas[*]}"
-  log "ALERTA: $mensaje"
-  if [[ -n "$DESTINO" ]]; then
-    echo "$mensaje" | mail -s "Alerta de disco" "$DESTINO"
-  fi
-  exit 1                                  # el código de salida avisa a quien lo llame
+    mensaje="Discos sobre ${UMBRAL}%: ${alertas[*]}"
+    log "ALERTA: $mensaje"
+
+    if [[ -n "$DESTINO" ]]; then
+        echo "$mensaje" | mail -s "Alerta de disco" "$DESTINO"
+    fi
+
+    exit 1
 fi
 
 log "OK: todos los discos bajo ${UMBRAL}%"
 ```
 
-Qué aplica de lo visto: variables con valor por defecto, función `log`, bucle sobre la salida de `df`, condicional numérico, `set -euo pipefail`, código de salida `1` si hay alerta, y es idempotente (no modifica nada, solo lee y registra). Para correrlo cada hora: `0 * * * * /ruta/scripts/auditar_disco.sh 85`.
+## 2. ¿Cómo funciona?
+
+El script se divide en varias etapas:
+
+**Configuración de variables**
+
+- `UMBRAL`: recibe el porcentaje máximo permitido. Si no se proporciona un argumento, utiliza 80%.
+- `DESTINO`: obtiene el correo de destino desde la variable de entorno `ALERTA_MAIL`.
+- `LOG`: define dónde guardar los registros. Por defecto utiliza `auditoria-disco.log` en el directorio personal.
+
+**Obtención de métricas**
+
+Utiliza `df` para consultar el porcentaje de utilización y los puntos de montaje de los sistemas de archivos.
+
+Excluye `tmpfs`, `devtmpfs` y `squashfs` para evitar considerar sistemas temporales y las imágenes de solo lectura utilizadas por Snap, que normalmente aparecen al 100%.
+
+**Procesamiento de datos**
+
+Un bucle `while read` recorre los resultados de `df`. Para cada sistema de archivos, elimina el símbolo `%` y compara el porcentaje de utilización con el umbral configurado.
+
+**Generación de alertas**
+
+Si un sistema de archivos supera el límite, se agrega al array `alertas`. Al finalizar el recorrido, el script construye un mensaje con todos los puntos de montaje afectados.
+
+**Logging y notificaciones**
+
+La función `log()` registra cada resultado con fecha y hora. Si se configuró un destinatario, también se envía una notificación mediante el comando `mail`.
+
+**Código de salida**
+
+- `exit 0`: no se detectaron alertas.
+- `exit 1`: al menos un sistema de archivos alcanzó o superó el umbral.
+
+## 3. Ejemplo de funcionamiento
+
+Supongamos que configuramos un umbral del 80%:
+
+| Punto de montaje | Uso | Resultado |
+|---|---:|---|
+| `/` | 37% | OK |
+| `/datos` | 1% | OK |
+| `/var` | 91% | ALERTA |
+
+Si algún sistema de archivos supera el límite, el log registra un mensaje similar a:
+
+```text
+2026-12-12 02:10:36 ALERTA: Discos sobre 80%: /var al 91%
+```
+
+Si todos están por debajo del umbral:
+
+```text
+2026-12-12 02:12:22 OK: todos los discos bajo 80%
+```
+
+## 4. Automatización con Cron
+
+El script puede ejecutarse automáticamente cada hora mediante Cron, sin necesidad de iniciarlo manualmente.
+
+Ejemplo de programación:
+
+```cron
+0 * * * * /ruta/scripts/auditar_disco.sh 85
+```
+
+Esto ejecuta la auditoría cada hora, utilizando un umbral del 85%.
+
+## 5. Conceptos aplicados
+
+- Variables y parámetros con valores por defecto.
+- Variables de entorno para configuración.
+- Funciones para reutilizar código.
+- Arrays para almacenar múltiples alertas.
+- Bucles `while read` para procesar información.
+- Condicionales y comparaciones numéricas.
+- Process substitution para conectar comandos.
+- `df` para consultar el almacenamiento.
+- `tee` para registrar eventos.
+- `set -euo pipefail` para mejorar el manejo de errores.
+- Códigos de salida para comunicar resultados.
+- Cron para automatizar tareas.
+
+## 6. Consideraciones
+
+Este script realiza una auditoría de solo lectura: no modifica particiones, elimina archivos ni cambia la configuración del almacenamiento.
+
+Es idempotente respecto al estado de los discos, ya que ejecutarlo varias veces no modifica el almacenamiento. Sin embargo, cada ejecución agrega nuevos registros al archivo de log.
+
+La notificación por correo requiere tener instalado y configurado previamente un servicio de envío de correo en Linux.
+
+## Resultado
+
+Esta práctica permite aplicar Bash scripting a una necesidad real de administración de sistemas: monitorear recursos, detectar problemas de capacidad y generar alertas automáticamente.
+
+También introduce conceptos fundamentales de observabilidad, logging y automatización de tareas en entornos Linux.
 
 ## Práctica 2: Makefile del laboratorio
 

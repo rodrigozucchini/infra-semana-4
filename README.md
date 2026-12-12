@@ -210,7 +210,7 @@ while read -r uso punto; do
   if (( uso >= UMBRAL )); then
     alertas+=("$punto al ${uso}%")
   fi
-done < <(df --output=pcent,target -x tmpfs -x devtmpfs | tail -n +2)
+done < <(df --output=pcent,target -x tmpfs -x devtmpfs -x squashfs | tail -n +2)
 
 if (( ${#alertas[@]} > 0 )); then
   mensaje="Discos sobre ${UMBRAL}%: ${alertas[*]}"
